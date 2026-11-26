@@ -1,5 +1,6 @@
 """Dựng video "Xu hướng vàng tuần 23–29/11/2026" (tốc độ 1.1x).
-Nguồn: work/src.mp4 (bản quay 540x960 nâng lên 1080x1920, 30fps). Toàn bộ là cảnh người nói,
+Nguồn: work/src_clean.mp4 (edit/clean_source.py: xóa logo TikTok, làm nét, 1080x1920 30fps).
+Chèn biểu đồ người dùng gửi (CHART_DIR, mặc định work/up: h4.png, d1.png, rec/%04d.jpg) vào các đoạn nói về vùng giá,
 phụ đề chữ thường chạy theo lời nói (từ khóa tô vàng). File gốc mất tiếng từ 4:15 nên dừng ở 4:10.
 
 Chạy:  python render_v2.py <video_goc.mov> <thu_muc_font_BeVietnamPro> <output.mp4>
@@ -68,7 +69,17 @@ def out_time(src):
 # ============================================================ kịch bản hình ảnh
 # (src_start, src_end, scene)
 SCENES = [
-    (0.00, 999.0, "head"),
+    (0.00, 11.00, "head"),
+    (11.00, 23.00, "rec"),       # giá hiện tại, tuần trước giảm 9% – video quay màn hình 1H
+    (23.00, 35.00, "h4_low"),    # đáy 3.426, thấp nhất 14 tháng
+    (35.00, 45.50, "d1"),        # xu hướng dài hạn giảm
+    (45.50, 93.50, "head"),
+    (93.50, 115.00, "h4_kb1"),   # kịch bản 1
+    (115.00, 124.00, "head"),
+    (124.00, 164.80, "h4_kb2"),  # kịch bản 2
+    (164.80, 179.50, "head"),
+    (179.50, 202.50, "h4_rt"),   # hồi lên 3.900–3.950 rồi giảm tiếp
+    (202.50, 999.0, "head"),
 ]
 HOOK_END = 5.40
 DISC_AT = 241.40
@@ -83,6 +94,9 @@ def scene_at(src):
 
 FR_SCENE = [scene_at(s) for s, _ in frames]
 WHIPS = [i for i in range(1, N) if FR_SCENE[i][0] != FR_SCENE[i - 1][0]]
+FR_START = [0] * N
+for _i in range(1, N):
+    FR_START[_i] = _i if FR_SCENE[_i][0] != FR_SCENE[_i - 1][0] else FR_START[_i - 1]
 
 # Zoom cho từng đoạn người nói: xen kẽ 1.12 / 1.22 để che jump-cut
 HEAD_BLOCKS = [a for a, b, sc in SCENES if sc == "head"]
@@ -90,10 +104,10 @@ HEAD_BLOCKS = [a for a, b, sc in SCENES if sc == "head"]
 
 def head_zoom(src, si, block_start):
     bi = HEAD_BLOCKS.index(block_start)
-    base = 1.12 if bi % 2 == 0 else 1.22
+    base = 1.04 if bi % 2 == 0 else 1.12
     # trong cùng một block, mỗi lần cắt khoảng lặng thì đổi zoom một chút
     if si % 2 == 1:
-        base += 0.05
+        base += 0.04
     a, b = SEGS[si]
     p = (src - a) / max(b - a, 1e-3)
     return base * (1.0 + 0.025 * p)
@@ -547,6 +561,7 @@ def wrap_rich(text, size):
     """Chia câu thành tối đa 2 dòng vừa khung, giữ đúng phần tô vàng."""
     f = font("Bold", size)
     toks, gold = [], False
+    text = text.replace(" – ", "\u00a0–\u00a0")  # không ngắt dòng giữa khoảng giá
     for part in text.split("*"):
         for w in part.split(" "):
             if w:
@@ -771,6 +786,195 @@ def g_fed(c, s):
 GRAPHICS = {"g_kb2": g_kb2, "g_ladder": g_ladder, "g_vn": g_vn, "g_nfp": g_nfp, "g_cal": g_cal, "g_fed": g_fed}
 
 
+
+# ============================================================ biểu đồ người dùng gửi
+CHART_DIR = os.environ.get("CHART_DIR", "work/up")
+RED = (240, 84, 84)
+
+
+def _h4_base():
+    im = Image.open(os.path.join(CHART_DIR, "h4.png")).convert("RGB")
+    im = im.crop((0, 180, im.width, 180 + int(1945 / 0.9160)))
+    im = im.resize((W, int(im.height * W / im.width)), Image.LANCZOS).crop((0, 25, W, 25 + H))
+    d = ImageDraw.Draw(im)
+    d.rectangle([10, 1730, 150, 1830], fill=(0, 0, 0))      # logo TradingView
+    d.rectangle([0, 0, W, 270], fill=(0, 0, 0))             # thanh tiêu đề app
+    return im.convert("RGBA")
+
+
+def y_h4(p):  # trục giá ảnh H4 (lưới đo trên ảnh gốc: 3.500 ở y=1575, 137.57 px / 100$)
+    return (1575 + (3500 - p) * 1.3757 - 180) * 0.9160 - 25
+
+
+H4 = None
+
+
+def h4_base():
+    global H4
+    if H4 is None:
+        H4 = _h4_base()
+    return H4
+
+
+D1 = None
+D1_BOX = (380, 0, 1860, 720)   # vùng cắt (toạ độ ảnh 2000x923) – từ đầu 2025 tới trục giá
+D1_W = 1040
+
+
+def d1_card():
+    global D1
+    if D1 is None:
+        im = Image.open(os.path.join(CHART_DIR, "d1.png")).convert("RGB")
+        k = im.width / 2000
+        x0, y0, x1, y1 = D1_BOX
+        im = im.crop((int(x0 * k), int(y0 * k), int(x1 * k), int(y1 * k)))
+        im = im.resize((D1_W, int(im.height * D1_W / im.width)), Image.LANCZOS)
+        ImageDraw.Draw(im).rectangle([0, int(im.height * 0.78), int(140 * D1_W / 1480), im.height], fill=(0, 0, 0))
+        card = Image.new("RGBA", (D1_W + 8, im.height + 8), GOLD + (255,))
+        card.paste(im, (4, 4))
+        D1 = card
+    return D1
+
+
+def d1_xy(x, y):  # toạ độ ảnh 2000x923 -> toạ độ trong thẻ
+    s = D1_W / (D1_BOX[2] - D1_BOX[0])
+    return 4 + (x - D1_BOX[0]) * s, 4 + (y - D1_BOX[1]) * s
+
+
+REC = {}
+
+
+def rec_frame(k):
+    k = max(1, min(199, k))
+    if k not in REC:
+        im = Image.open(os.path.join(CHART_DIR, "rec", f"{k:04d}.jpg")).convert("RGB")
+        d = ImageDraw.Draw(im)
+        d.rectangle([18, 1800, 140, 1885], fill=(0, 0, 0))  # logo TradingView
+        d.rectangle([0, 1600, 150, 1740], fill=(0, 0, 0))   # nút quay lại của app
+        if len(REC) > 40:
+            REC.clear()
+        REC[k] = im.convert("RGBA")
+    return REC[k]
+
+
+def cband(canvas, p_hi, p_lo, now, t_in, col=GOLD, dashed=False):
+    y1, y2 = y_h4(p_hi), y_h4(p_lo)
+    if y2 - y1 < 8:
+        y1, y2 = (y1 + y2) / 2 - 4, (y1 + y2) / 2 + 4
+    p = ease_out((now - t_in) / 0.45)
+    if p <= 0:
+        return
+    xe = int(880 * p)
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    pulse = 0.5 + 0.5 * math.sin((now - t_in) * 4)
+    d.rectangle([0, y1, xe, y2], fill=col + (int(50 + 35 * pulse),))
+    for yy in (y1, y2):
+        if dashed:
+            for x in range(0, xe, 30):
+                d.line([x, yy, min(x + 16, xe), yy], fill=col + (255,), width=3)
+        else:
+            d.line([0, yy, xe, yy], fill=col + (255,), width=3)
+    canvas.alpha_composite(glow(lay, 16, 1.0, color=col))
+    canvas.alpha_composite(lay)
+
+
+def cpill(canvas, text, cx, cy, now, t_in, sub=None, red=False, size=44):
+    key = ("cpill", text, sub, red, size)
+    if key not in _cache:
+        img = pill(text, size, gold=not red, sub=sub)
+        if red:  # đổi viền + chữ sang đỏ
+            a = np.asarray(img).copy()
+            wmask = (a[..., 0] > 200) & (a[..., 1] > 200) & (a[..., 2] > 200) & (a[..., 3] > 200)
+            a[wmask, 0], a[wmask, 1], a[wmask, 2] = RED
+            img = Image.fromarray(a)
+        _cache[key] = img
+    pop(canvas, _cache[key], cx, cy, now, t_in)
+
+
+def ring(canvas, x, y, now, t_in, col=GOLD):
+    p = ease_out((now - t_in) / 0.4)
+    if p <= 0:
+        return
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    r = 30 + 30 * (1 - p) + 4 * math.sin((now - t_in) * 5)
+    d.ellipse([x - r, y - r, x + r, y + r], outline=col + (255,), width=6)
+    canvas.alpha_composite(glow(lay, 14, 1.4, color=col))
+    canvas.alpha_composite(lay)
+
+
+def chart_header(canvas, text, now, t_in, red=False):
+    cpill(canvas, text, 540, 120, now, t_in, red=red, size=52)
+
+
+def draw_h4(sc, src):
+    c = h4_base().copy()
+    if sc == "h4_low":
+        chart_header(c, "ĐÁY MỚI CỦA VÀNG", src, 23.2, red=True)
+        cband(c, 3436, 3416, src, 27.72, col=RED)
+        ring(c, 693, y_h4(3426), src, 27.72, col=RED)
+        cpill(c, "ĐÁY 3.426", 420, y_h4(3426) + 120, src, 28.4, red=True,
+              sub="THẤP NHẤT 14 THÁNG" if src >= 31.1 else None)
+    elif sc == "h4_kb1":
+        chart_header(c, "KỊCH BẢN 1 · HỒI KỸ THUẬT", src, 93.9)
+        cband(c, 3510, 3490, src, 99.86)
+        cpill(c, "GIỮ 3.500", 250, y_h4(3500) + 110, src, 100.6)
+        cband(c, 3635, 3635, src, 101.82, dashed=True)
+        cpill(c, "NẾN H4 TRÊN 3.635", 600, y_h4(3635) - 90, src, 102.7)
+        cband(c, 3750, 3690, src, 110.40)
+        cpill(c, "MỤC TIÊU 3.690 – 3.750", 440, y_h4(3720) - 175, src, 110.9)
+    elif sc == "h4_kb2":
+        chart_header(c, "KỊCH BẢN 2 · GIẢM SÂU", src, 124.3, red=True)
+        cband(c, 3505, 3495, src, 128.24, col=RED, dashed=True)
+        cpill(c, "H4 ĐÓNG DƯỚI 3.500", 560, y_h4(3500) - 95, src, 128.6, red=True)
+        cband(c, 3436, 3416, src, 147.0, col=RED)
+        cpill(c, "TEST LẠI ĐÁY 3.426", 330, y_h4(3426) + 110, src, 151.0, red=True)
+        cband(c, 3200, 3100, src, 161.10, col=RED)
+        cpill(c, "3.200 – 3.100", 440, y_h4(3150), src, 161.6, red=True, size=52)
+    elif sc == "h4_rt":
+        chart_header(c, "MÌNH NGHIÊNG VỀ KỊCH BẢN 1", src, 179.6)
+        cband(c, 3950, 3900, src, 182.30)
+        cpill(c, "HỒI LÊN 3.900 – 3.950", 520, y_h4(3925) - 120, src, 183.0,
+              sub="VÙNG HỖ TRỢ CỨNG CŨ" if src >= 189.16 else None)
+        cpill(c, "RETEST RỒI GIẢM TIẾP", 520, y_h4(3780), src, 195.6, red=True)
+    return c
+
+
+def draw_d1(src):
+    c = BG.copy()
+    card = d1_card()
+    top = 640
+    paste_center(c, rich_block(["XU HƯỚNG *DÀI HẠN*"], [72], pad=20), 540, 470)
+    c.alpha_composite(card, ((W - card.width) // 2, top))
+    ox = (W - card.width) // 2
+    peaks = [(905, 108), (1040, 245), (1265, 285), (1395, 390)]
+    p = ease_out((src - 42.04) / 1.2)
+    if p > 0:
+        lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(lay)
+        pts = [(ox + d1_xy(x, y)[0], top + d1_xy(x, y)[1] - 10) for x, y in peaks]
+        n = p * (len(pts) - 1)
+        for k in range(len(pts) - 1):
+            f = max(0.0, min(1.0, n - k))
+            if f <= 0:
+                break
+            (x1, y1), (x2, y2) = pts[k], pts[k + 1]
+            d.line([x1, y1, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f], fill=RED + (255,), width=6)
+        for k, (x, y) in enumerate(pts):
+            if n >= k - 0.01:
+                d.ellipse([x - 10, y - 10, x + 10, y + 10], fill=RED + (255,))
+        c.alpha_composite(glow(lay, 12, 1.2, color=RED))
+        c.alpha_composite(lay)
+    cpill(c, "ĐỈNH & ĐÁY THẤP DẦN", 540, top + card.height + 110, src, 42.3, red=True)
+    return c
+
+
+def draw_rec(i, a):
+    k = 1 + int((i - FR_START[i]) )  # phát 30 khung/giây, hết video thì dừng ở khung cuối
+    return rec_frame(k).copy()
+
+
 # ============================================================ compose
 def motion_blur_x(arr, k):
     if k < 2:
@@ -798,6 +1002,16 @@ def compose(i, src_rgb):
             draw_captions(canvas, src)
         if src >= DISC_AT:
             canvas.alpha_composite(DISC, (0, 1790))
+    elif sc.startswith("h4_"):
+        z = 1.0 + 0.04 * ease_out(prog)
+        canvas = ken_burns(draw_h4(sc, src), z, cx=540, cy=1100)
+        draw_captions(canvas, src, cy=380)
+    elif sc == "d1":
+        canvas = ken_burns(draw_d1(src), 1.0 + 0.03 * prog, cx=540, cy=900)
+        draw_captions(canvas, src, cy=1560)
+    elif sc == "rec":
+        canvas = draw_rec(i, a)
+        draw_captions(canvas, src, cy=1680)
     elif sc in ("chartA1", "chartA2"):
         base = draw_chartA1(src, a) if sc == "chartA1" else draw_chartA2(src, a)
         canvas = ken_burns(base, 1.0 + 0.07 * ease_out(prog))
